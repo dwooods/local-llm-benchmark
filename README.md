@@ -48,7 +48,7 @@ up in full in [`FINDINGS.md`](FINDINGS.md).
 
 | | Windows PC ("DavidPC") | Raspberry Pi 5 |
 |---|---|---|
-| CPU | Intel Core i7-13700K (16C/24T) | Pi 5 SoC (CPU-only, no GPU offload) |
+| CPU | Intel Core i7-13700K (16C/24T) | Pi 5 SoC, overclocked to 3 GHz (stock is 2.4 GHz); CPU-only, no GPU offload |
 | GPU | AMD Radeon RX 6700 XT, 12GB VRAM | — |
 | RAM | 128GB DDR | 8GB (7.87GB usable) |
 | Storage | NVMe SSD | NVMe HAT (confirmed — not a MicroSD card) |
@@ -61,6 +61,10 @@ the "12GB cliff" data); the Pi is CPU-only and memory-bandwidth-bound, represent
 through the project; most PC runs, and every Pi run, were on v0.34.1, so the cross-machine numbers
 are on the same runtime version (see FINDINGS.md open items for the caveat on the earliest PC runs).
 
+**Every Pi result in this repo was measured with the CPU overclocked to 3 GHz.** Nothing was run at
+the stock 2.4 GHz, so don't expect a stock board to beat the Pi speeds here, and don't assume the
+Pi crashes would happen on one. (Added 2026-12-22; earlier versions of this repo left this out.)
+
 ## Prerequisites (both machines)
 
 1. Install [Ollama](https://ollama.com/download).
@@ -69,14 +73,14 @@ are on the same runtime version (see FINDINGS.md open items for the caveat on th
 
 ## PC setup
 
-The RX 6700 XT needs these forced on for Ollama to use GPU acceleration instead of silently
-falling back to CPU (confirmed regression path: a Windows/driver update can reset these — always
-re-check before a benchmark session):
+These are the settings this PC ran with. The GPU-related ones were set together with a restart when
+Ollama was silently falling back to CPU, and the GPU was in use afterward; which one mattered, if
+any, was never isolated. A Windows/driver update can bring the fallback back, so re-check before a
+benchmark session:
 
 ```powershell
 [System.Environment]::SetEnvironmentVariable('HSA_OVERRIDE_GFX_VERSION', '10.3.0', 'User')
 [System.Environment]::SetEnvironmentVariable('OLLAMA_NUM_PARALLEL', '1', 'User')
-[System.Environment]::SetEnvironmentVariable('OLLAMA_ORIGINS', '*', 'User')
 [System.Environment]::SetEnvironmentVariable('OLLAMA_MAX_LOADED_MODELS', '1', 'User')
 ```
 
@@ -91,10 +95,21 @@ being used — recheck the env vars and the AMD driver (`Adrenalin Edition → C
 
 **A note on `HSA_OVERRIDE_GFX_VERSION` specifically:** it's a ROCm/HSA runtime variable, and this
 rig's Ollama server log shows the card loading under `library=Vulkan`, not ROCm/HIP — so on this
-setup it is most likely a no-op. The four variables were set as a bundle and verified only by the
+setup it is most likely a no-op. The variables were set as a bundle and verified only by the
 before/after tok/s jump; which one (or the Ollama restart itself) actually fixed the silent CPU
 fallback was never isolated. Check `library=` in your own server log before crediting any one of
 them — see FINDINGS.md.
+
+**`OLLAMA_ORIGINS` is left out on purpose.** Earlier versions of this README set it to `*`. It has
+nothing to do with the GPU: it controls which web origins may call Ollama from a browser, and `*`
+allows every website. Nothing in this repo needs it. If you already set it by following this README,
+remove it and restart Ollama:
+
+```powershell
+[System.Environment]::SetEnvironmentVariable('OLLAMA_ORIGINS', $null, 'User')
+```
+
+If a browser-based tool of yours needs it, list that tool's origin instead of `*`.
 
 **Also confirm these are NOT set:** `OLLAMA_FLASH_ATTENTION` and `OLLAMA_KV_CACHE_TYPE`. Both were
 tested here as VRAM-saving levers and instead dropped `qwen2.5:3b`'s eval rate from ~150 tok/s to
@@ -138,12 +153,12 @@ so a later invocation that omits the flag can replay what that run generated (se
 ## Pi setup
 
 **Read this before running anything sustained on the Pi.** Six confirmed hard, silent reboots
-happened during this project under sustained CPU-bound inference — with the official Active Cooler
-physically installed and its fan confirmed running. Active cooling reduces the risk but does
-**not** eliminate it. A later instrumented reproduction (`benchmarks/pi-crash-capture/` — see
-below) identified the actual mechanism: it's not a fixed temperature trip point, it's sustained
-per-model power draw against the cooler's real ceiling, and per-model power draw isn't published
-anywhere — see FINDINGS.md for the full data. Don't run an unattended multi-hour suite on the Pi
+happened during this project under sustained CPU-bound inference, on a Pi overclocked to 3 GHz, with
+the official Active Cooler physically installed and its fan confirmed running. No run was done at
+the stock 2.4 GHz, so the overclock may have caused the resets or contributed to them. A later
+instrumented reproduction (`benchmarks/pi-crash-capture/` — see below) logged one reset, which came
+during the higher sustained power draw of the suite's second model; it doesn't separate heat from the
+overclock. See FINDINGS.md for the full data. Don't run an unattended multi-hour suite on the Pi
 assuming a clean finish — checkpoint intermediate results (e.g. `--output` to a file per provider,
 or rely on promptfoo's own cache) so a crash mid-suite doesn't lose already-completed test cases.
 
