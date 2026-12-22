@@ -2,11 +2,17 @@
 
 Everything below is from real measured runs on the two machines described in
 [`README.md`](README.md) — a Windows PC with a 12GB AMD RX 6700 XT, and a Raspberry Pi 5 (8GB,
-CPU-only, running off an NVMe HAT rather than a MicroSD card) — using
+CPU-only, overclocked to 3 GHz, running off an NVMe HAT rather than a MicroSD card) — using
 [promptfoo](https://www.promptfoo.dev/) against local Ollama models. Where a number turned out to
 be wrong on a first pass (a bad test config, a judge that graded something incorrectly, a bug in
 how a test was scored), that's noted explicitly rather than quietly corrected — a couple of those
 turned out to be more interesting than the model scores themselves.
+
+> **Correction, 2026-12-22.** Every Pi test here ran with the CPU overclocked to 3 GHz (stock is
+> 2.4 GHz), and earlier versions of this file didn't say so. Nothing was run at stock speed. The Pi
+> speeds are overclocked speeds, and the overclock may have caused or contributed to the crashes.
+> Earlier versions also said the cooler holds about 7W "indefinitely" and that the crash "isn't
+> probabilistic"; one logged crash doesn't support either claim.
 
 ## How "best" is defined
 
@@ -49,11 +55,12 @@ log from this machine shows both GPUs enumerated under Vulkan, not ROCm/HIP —
 (the Intel iGPU shows up as `Vulkan1` and is dropped as integrated). That means
 `HSA_OVERRIDE_GFX_VERSION`, a ROCm/HSA runtime variable, has no defined effect on this backend and
 the original explanation for why it "fixed" GPU detection (from the Gemini session that predates
-this project) was wrong. The three env vars in `README.md` were set together with a restart and
+this project) was wrong. The three env vars originally in `README.md` were set together with a restart and
 verified only by the before/after tok/s jump; there is no "before" server log and no per-variable
-isolation. Best hypothesis, not confirmed: `OLLAMA_NUM_PARALLEL=1`, since Ollama's scheduler makes
-GPU/CPU placement decisions from predicted memory need and fewer parallel slots shrink that
-prediction. `OLLAMA_ORIGINS` is CORS-only and cannot be it. Listed under open items.
+isolation. An earlier version of this file guessed `OLLAMA_NUM_PARALLEL=1`, but 1 is already the
+default in both Ollama versions used here (0.33.2 and 0.34.1), so setting it probably changed
+nothing. The third variable, `OLLAMA_ORIGINS`, is CORS-only and cannot be it; it has since been
+removed from the README's setup. Listed under open items.
 
 The CPU baseline above was measured by disabling GPU acceleration at the env-var level, not by
 using Ollama's own `num_gpu: 0` request parameter, which forces genuine full-CPU inference without
@@ -225,9 +232,9 @@ targeted repeat before treating this specific result as fully settled.
 ## Pi: thermal reliability under sustained load
 
 Six confirmed hard, silent reboots during this project, all under sustained CPU-bound inference
-(both multi-model and single-model workloads), all with the official Raspberry Pi Active Cooler
-physically installed and its fan confirmed running. **Active cooling is necessary but not
-sufficient** — this is the single biggest caveat in this repo for anyone planning to run these Pi
+(both multi-model and single-model workloads), all with the CPU overclocked to 3 GHz and the official
+Raspberry Pi Active Cooler physically installed and its fan confirmed running. **Active cooling was
+not enough on this overclocked board**, and no run was done at stock speed to compare — this is the single biggest caveat in this repo for anyone planning to run these Pi
 suites unattended, or to ship a product on this hardware.
 
 Two crash signatures were observed: fast uncaught temperature spikes (~1 minute from onset to
@@ -239,7 +246,7 @@ the 79–86°C range initially looked probabilistic, not a fixed trip point — 
 crashes here read `0x0` right up to the reset, because the temperature climb outran the firmware's
 own reaction time.
 
-**Update — the mechanism, from a 1Hz instrumented reproduction (`benchmarks/pi-crash-capture/`):**
+**Update — one crash with full data, from a 1Hz instrumented reproduction (`benchmarks/pi-crash-capture/`):**
 built a logger (`pi_thermal_log.py`) that samples `vcgencmd measure_temp`, `get_throttled`, every
 PMIC rail, CPU clock, and fan RPM once a second and `fsync`s every row to disk — necessary because
 Raspberry Pi OS keeps its journal in RAM by default, so nothing about a crash moment survives a
@@ -247,37 +254,38 @@ hard reset otherwise (`journalctl -b -1` after a reset here returned "no persist
 found"). Reran the Pi vision suite and reproduced a crash on the first attempt, with the full 29
 seconds before the reset captured (`thermal.csv`, `boot_id b8f8132e`).
 
-The result: this isn't probabilistic. `minicpm-v4.6` ran first and held steady indefinitely — about
-6.8A into the SoC (~67°C, fan at 6,400 RPM) for a minute and a half, no issue. When the suite
+The result: `minicpm-v4.6` ran first and held steady at about 6.8A into the SoC (~67°C, fan at
+6,400 RPM) for a minute and a half, no issue. When the suite
 swapped to `qwen3-vl:2b`, the SoC went from 60°C to 80°C in 6 seconds and settled at about 11.5A
 (~12W), with the fan pinned at its 8,774 RPM ceiling and the firmware's soft-temperature-limit flag
 flapping on and off for 11 of the last 24 seconds. The board reset 29 seconds after the model swap,
 peak 84.5°C. Rails stayed flat throughout (5V input 4.97-5.32V against a 4.63V under-voltage trip;
 VDD_CORE about 1.0V) — including through a *higher* current peak, 15.2A, from `minicpm-v4.6`'s own
-load spike earlier in the run, which the board survived without issue. So it isn't a current spike
-and it isn't the power supply: it's `qwen3-vl:2b` holding roughly 12W sustained for half a minute,
-against a cooler that this data shows holds about 7W indefinitely and does not hold about 12W.
+load spike earlier in the run, which the board survived without issue. So nothing in the
+log points to a current spike or the power supply. What came right before the reset was
+`qwen3-vl:2b` drawing roughly 12W for most of its last 25 seconds. That is one crash on a board
+overclocked to 3 GHz: it doesn't give the cooler's exact limit, and it doesn't separate heat from
+the overclock as the trigger.
 Which of two same-tier models is the 12W one is not something the model card tells you — it has to
 be measured, the way this logger measured it.
 
 Two items this reproduction leaves open rather than resolves: the kernel reported CPU clock at a
-flat 3000MHz through every second the soft limit was set, which is either the throttle
+flat 3000MHz (the overclocked maximum) through every second the soft limit was set, which is either the throttle
 reaction-time gap made visible as one number, or a stale `scaling_cur_freq` read that doesn't
 reflect what the firmware actually did — sampling `vcgencmd measure_clock arm` directly is the next
 test. And this specific reproduction is a single instrumented run, not a sweep across many
-models/loads, so treat "the cooler's real ceiling sits between ~7W and ~12W" as a bracket from one
-data point, not a precisely measured threshold.
+models/loads, so treat "fine at ~7W for a minute and a half, reset at ~12W" as one data point, not a measured
+threshold. A repeat at the stock 2.4 GHz is the test that would show how much the overclock matters.
 
 **Practical rule (updated):** treat every sustained CPU-pegged Pi run as being at real risk of an
-unannounced hard crash whenever the model's *sustained* power draw is unknown — it is no longer
-accurate to call this purely probabilistic, but per-model power draw isn't published anywhere and
-has to be measured per model before trusting a multi-hour unattended run. A kill-and-cool thermal
+unannounced hard crash whenever the model's *sustained* power draw is unknown. Per-model power draw
+isn't published anywhere and has to be measured per model before trusting a multi-hour unattended run. A kill-and-cool thermal
 watchdog is a real, working mitigation for triggering an early shutdown before the crash zone — but
 its kill window needs to be tuned per workload; too short, and it kills a normal case before it can
 finish (see the Pi vision suite above), which is its own kind of lost data. A more aggressive
 third-party cooler was suggested and declined — a budget call for a hobby project, not a technical
-one; the instrumented data above suggests it would likely have been the right lever for
-`qwen3-vl:2b`'s sustained ~12W. The standing plan for any real product on this hardware is still an
+one; the instrumented data above suggests it might have helped with `qwen3-vl:2b`'s sustained ~12W,
+and so might dropping the overclock. The standing plan for any real product on this hardware is still an
 application-level watchdog/auto-restart designed around per-model measured power draw, with the
 cooler sized to that measured draw rather than assumed sufficient.
 
@@ -319,7 +327,8 @@ found first.
 
 ## Pi: speed — every vendor estimate was optimistic
 
-All measurements below assume the model is already loaded into memory. Separately, this Pi runs
+All measurements below were taken with the CPU overclocked to 3 GHz (stock is 2.4 GHz) and assume the
+model is already loaded into memory. Separately, this Pi runs
 off an NVMe HAT (confirmed, not a MicroSD card) — that matters for per-request model-load latency
 in a real product, but not for the generation-speed figures below, which measure inference only.
 
@@ -457,10 +466,9 @@ against this project's own measured local numbers):
 - Which of the three PC GPU env vars (or the restart) actually fixed the silent CPU fallback is not
   isolated — see the VRAM-cliff section above. A clean test is: unset all three, confirm CPU
   fallback in the server log, then set them one at a time with a restart between each.
-- Pi thermal reliability under sustained load: the root mechanism is now identified (sustained
-  per-model power draw against the cooler's real ceiling — see the thermal section above), but
-  that's confirmed from one instrumented reproduction, not a sweep across models/loads; treat the
-  ~7W/~12W bracket as a single data point, not a calibrated threshold. Two items that reproduction
+- Pi reliability under sustained load: the cause of the resets is not settled. One instrumented
+  reproduction shows a reset during ~12W of sustained draw, on a board overclocked to 3 GHz. Next
+  test: repeat it at the stock 2.4 GHz to separate the overclock from heat. Two items that reproduction
   left open: whether the flat 3000MHz clock reading during the firmware's soft-temperature
   throttle reflects real reaction-time lag or a stale `scaling_cur_freq` read (next test: sample
   `vcgencmd measure_clock arm` directly), and making the Pi's journal persistent
